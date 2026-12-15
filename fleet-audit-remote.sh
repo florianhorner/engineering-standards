@@ -25,14 +25,11 @@
 # something, fixing it is a separate, human-initiated action (either by hand
 # through an explicitly selected feature checkout).
 #
-# --json emits the same classification as a machine-readable artifact, and is
-# the ONLY input a remediation agent should ever read. Rationale: the markdown
-# report is delivered as a GitHub issue body plus follow-up COMMENTS, and
-# anyone who can comment on that issue can append text that looks exactly like
-# a report row. An agent that parses the issue thread to decide which repos to
-# push to is therefore taking instructions from an attacker-writable surface.
-# A workflow-run artifact is written only by this workflow and cannot be
-# appended to after the fact.
+# After run verification, the JSON artifact is the sole source of candidate
+# rows for remediation. Anyone who can comment on the report issue can add
+# text that looks like a report row. Never select targets from that thread.
+# Before downloading any artifact, verify its scheduled run independently
+# with validator/verify_fleet_run.py. See docs/commit-system-operator.md.
 #
 # The per-repo `remediable` flag in that JSON is decided HERE, in code, not by
 # whatever reads it. Only bucket OWN + status MISSING is eligible; OWN-FORK
@@ -387,7 +384,7 @@ report = {
             "STALE (any bucket)",
             "archived repos (excluded from the report entirely)",
         ],
-        "consumer_contract": "act only on repos where remediable is true; open draft PRs only; never merge",
+        "consumer_contract": "verify the scheduled run first, then consider only remediable repos for draft PRs. Never merge.",
     },
     "summary": {
         "total": len(repos),
