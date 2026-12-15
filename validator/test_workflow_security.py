@@ -41,26 +41,18 @@ class WorkflowSecurityContractTest(unittest.TestCase):
         self.assertTrue(job.startswith(
             "    if: >-\n"
             "      github.repository == 'florianhorner/engineering-standards' &&\n"
-            "      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&\n"
+            "      github.ref == 'refs/heads/main' &&\n"
             "      github.workflow_sha == github.sha &&\n"
             "      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')\n"
             "    permissions:\n"
         ))
-        guard = 'test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"'
         self.assertIn(
             "    steps:\n      - name: Require exact default branch\n"
             "        env:\n"
             "          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}\n"
-            f"        run: {guard}\n\n      - name: Checkout\n",
+            "        run: |\n",
             job,
         )
-        for ref, accepted in (("refs/heads/main", True), ("refs/heads/Main", False),
-                              ("refs/heads/topic", False), ("refs/tags/main", False)):
-            with self.subTest(ref=ref):
-                result = subprocess.run(
-                    ["bash", "-c", guard], env={"GITHUB_REF": ref, "DEFAULT_BRANCH": "main"}
-                )
-                self.assertEqual(result.returncode == 0, accepted)
         self.assertRegex(
             job,
             r"uses: actions/checkout@[a-f0-9]{40} # v[^\n]+\n"
@@ -76,6 +68,40 @@ class WorkflowSecurityContractTest(unittest.TestCase):
             r"          path: fleet-audit\.json\n          retention-days: 90\n"
             r"          if-no-files-found: error\n",
         )
+
+    def test_fleet_guard_handles_omitted_schedule_payload(self) -> None:
+        text = (ROOT / ".github/workflows/fleet-audit-monthly.yml").read_text()
+        job = job_block(text, "fleet-audit")
+        before_checkout = job.split("      - name: Checkout", 1)[0]
+        guard = before_checkout.split("        run: |\n", 1)[1]
+        expected = {
+            "GITHUB_REPOSITORY": "florianhorner/engineering-standards",
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_SHA": "a" * 40,
+            "GITHUB_WORKFLOW_SHA": "a" * 40,
+            "GITHUB_EVENT_NAME": "schedule",
+        }
+        for changes, accepted in (
+            ({}, True),
+            ({"DEFAULT_BRANCH": ""}, True),
+            ({"DEFAULT_BRANCH": "main"}, True),
+            ({"DEFAULT_BRANCH": "other"}, False),
+            ({"GITHUB_EVENT_NAME": "workflow_dispatch", "DEFAULT_BRANCH": "main"}, True),
+            ({"GITHUB_EVENT_NAME": "workflow_dispatch"}, False),
+            ({"GITHUB_EVENT_NAME": "workflow_dispatch", "DEFAULT_BRANCH": ""}, False),
+            ({"GITHUB_EVENT_NAME": "workflow_dispatch", "DEFAULT_BRANCH": "other"}, False),
+            ({"GITHUB_EVENT_NAME": "workflow_dispatch", "DEFAULT_BRANCH": "Main"}, False),
+            ({"GITHUB_EVENT_NAME": "push"}, False),
+            ({"GITHUB_REF": "refs/heads/Main"}, False),
+            ({"GITHUB_REF": "refs/heads/topic"}, False),
+            ({"GITHUB_REF": "refs/tags/main"}, False),
+            ({"GITHUB_REPOSITORY": "florianhorner/Engineering-Standards"}, False),
+            ({"GITHUB_WORKFLOW_SHA": "b" * 40}, False),
+            ({"GITHUB_WORKFLOW_SHA": "", "GITHUB_SHA": ""}, False),
+        ):
+            with self.subTest(changes=changes):
+                result = subprocess.run(["bash", "-e", "-c", guard], env={**expected, **changes})
+                self.assertEqual(result.returncode == 0, accepted)
 
     def test_validator_source_is_exact_workflow_identity(self) -> None:
         self.assertIn("repository: ${{ job.workflow_repository }}", self.workflow)

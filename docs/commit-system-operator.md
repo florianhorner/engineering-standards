@@ -97,8 +97,10 @@ establish which workflow revision produced the report.
 2. Run `python3 validator/verify_fleet_run.py "$REVIEWED_SHA"`. The verifier
    queries GitHub for the canonical repository and the latest scheduled run of
    the pinned workflow. It prints a run ID only for a successful first attempt
-   on the default branch at the expected revision. Stop on failure, including a
-   pending run, a rerun or a missing field. Never fall back to an older run.
+   on `main` at the expected revision. Stop on failure, including a pending run,
+   a rerun or a missing field. Never fall back to an earlier success. Check that
+   the run covers the audit period you intend to use. The latest run can be
+   from a previous month if a scheduled run was missed.
 3. Download only the single unexpired `fleet-audit-report` belonging to that
    exact repository and run ID. Require one file named `fleet-audit.json`.
    Reject missing or ambiguous artifacts. Check the run again before acting and
@@ -106,7 +108,7 @@ establish which workflow revision produced the report.
    these checks before it uses any `remediable` flag.
 
 If the workflow is recreated or the default branch changes, review the new
-identity before updating the verifier. Local reproductions and manual reports
+identity before updating the workflow and verifier. Local reproductions and manual reports
 are for diagnosis.
 
 **Why the eligibility flag lives in the script.** `fleet-audit-remote.sh --json` decides `remediable` per repo: OWN plus MISSING only. OWN-FORK is never auto-remediated (author notes and upstream-tracking concerns need a human on the diff), STALE is never auto-remediated for any bucket (a SHA-pin refresh changes what CI enforces), archived repos never enter the report. The script is the only place that policy is written down, so the consuming agent filters on a boolean instead of interpreting prose, and a prompt-injection attempt cannot argue its way into a different target set.
