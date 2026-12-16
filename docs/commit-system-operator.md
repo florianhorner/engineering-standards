@@ -84,9 +84,32 @@ Detection and remediation are deliberately split, and only detection is autonomo
 | 1, detect | `fleet-audit-monthly.yml` (GitHub Actions) | monthly, 08:07 UTC on the 1st | issue in this repo plus the `fleet-audit-report` artifact |
 | 2, remediate | agent job defined outside this repository, **manual only** (no schedule) | only when its operator starts it | draft PRs in downstream repos |
 
-**Why phase 2 has no schedule.** It is the phase with push access to repos outside this one. Leaving it unscheduled means the unattended monthly job stays read-only, and every cross-repo write traces back to a person starting the job.
+**Why phase 2 has no schedule.** It is the phase with push access to repos outside this one. The monthly job writes its issue and artifact only in this repository. A person must start remediation before any downstream changes.
 
-**Why phase 2 reads the artifact, not the issue.** The monthly report reaches the issue as a body plus follow-up comments, and comments are writable by anyone who can comment on the repo. An agent that parsed that thread to decide which repos to push to would be taking its target list from an attacker-writable surface. `fleet-audit.json`, uploaded as a workflow-run artifact, is written only by the workflow and is immutable once the run finishes.
+**Verify the source before phase 2.** A manual run on the default branch can
+publish an issue report. Only a scheduled run can supply a remediation artifact.
+An artifact name, an issue comment and the report's `upstream_sha` do not
+establish which workflow revision produced the report.
+
+1. From a trusted checkout, obtain the full SHA of the reviewed producer revision
+   independently of the run and its artifact. Review the workflow and audit script
+   at that revision. Never take the expected SHA from the report.
+2. Run `python3 validator/verify_fleet_run.py "$REVIEWED_SHA"`. The verifier
+   queries GitHub for the canonical repository and the latest scheduled run of
+   the pinned workflow. It prints a run ID only for a successful first attempt
+   on `main` at the expected revision. Stop on failure, including a pending run,
+   a rerun or a missing field. Never fall back to an earlier success. Check that
+   the run covers the audit period you intend to use. The latest run can be
+   from a previous month if a scheduled run was missed.
+3. Download only the single unexpired `fleet-audit-report` belonging to that
+   exact repository and run ID. Require one file named `fleet-audit.json`.
+   Reject missing or ambiguous artifacts. Check the run again before acting and
+   stop if the verified ID changed. The external remediation job must enforce
+   these checks before it uses any `remediable` flag.
+
+If the workflow is recreated or the default branch changes, review the new
+identity before updating the workflow and verifier. Local reproductions and manual reports
+are for diagnosis.
 
 **Why the eligibility flag lives in the script.** `fleet-audit-remote.sh --json` decides `remediable` per repo: OWN plus MISSING only. OWN-FORK is never auto-remediated (author notes and upstream-tracking concerns need a human on the diff), STALE is never auto-remediated for any bucket (a SHA-pin refresh changes what CI enforces), archived repos never enter the report. The script is the only place that policy is written down, so the consuming agent filters on a boolean instead of interpreting prose, and a prompt-injection attempt cannot argue its way into a different target set.
 

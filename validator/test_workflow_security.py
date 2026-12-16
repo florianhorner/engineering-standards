@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -30,6 +31,77 @@ class WorkflowSecurityContractTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.workflow = WORKFLOW.read_text(encoding="utf-8")
         cls.corpus_workflow = CORPUS_WORKFLOW.read_text(encoding="utf-8")
+
+    def test_fleet_report_requires_the_scheduled_default_branch_revision(self) -> None:
+        text = (ROOT / ".github/workflows/fleet-audit-monthly.yml").read_text()
+        job = job_block(text, "fleet-audit")
+        job = re.sub(r"(?m)^ +#.*\n", "", job)
+        self.assertIn('    - cron: "7 8 1 * *"', text)
+        self.assertIn("  workflow_dispatch: {}", text)
+        self.assertTrue(job.startswith(
+            "    if: >-\n"
+            "      github.repository == 'florianhorner/engineering-standards' &&\n"
+            "      github.ref == 'refs/heads/main' &&\n"
+            "      github.workflow_sha == github.sha &&\n"
+            "      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')\n"
+            "    permissions:\n"
+        ))
+        self.assertIn(
+            "    steps:\n      - name: Require exact default branch\n"
+            "        env:\n"
+            "          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}\n"
+            "        run: |\n",
+            job,
+        )
+        self.assertRegex(
+            job,
+            r"uses: actions/checkout@[a-f0-9]{40} # v[^\n]+\n"
+            r"        with:\n          ref: \$\{\{ github.sha \}\}\n"
+            r"          persist-credentials: false\n",
+        )
+        self.assertEqual(job.count("uses: actions/upload-artifact@"), 1)
+        self.assertRegex(
+            job,
+            r"if: github.event_name == 'schedule'\n"
+            r"        uses: actions/upload-artifact@[a-f0-9]{40} # v[^\n]+\n"
+            r"        with:\n          name: fleet-audit-report\n"
+            r"          path: fleet-audit\.json\n          retention-days: 90\n"
+            r"          if-no-files-found: error\n",
+        )
+
+    def test_fleet_guard_handles_omitted_schedule_payload(self) -> None:
+        text = (ROOT / ".github/workflows/fleet-audit-monthly.yml").read_text()
+        job = job_block(text, "fleet-audit")
+        before_checkout = job.split("      - name: Checkout", 1)[0]
+        guard = before_checkout.split("        run: |\n", 1)[1]
+        expected = {
+            "GITHUB_REPOSITORY": "florianhorner/engineering-standards",
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_SHA": "a" * 40,
+            "GITHUB_WORKFLOW_SHA": "a" * 40,
+            "GITHUB_EVENT_NAME": "schedule",
+        }
+        for changes, accepted in (
+            ({}, True),
+            ({"DEFAULT_BRANCH": ""}, True),
+            ({"DEFAULT_BRANCH": "main"}, True),
+            ({"DEFAULT_BRANCH": "other"}, False),
+            ({"GITHUB_EVENT_NAME": "workflow_dispatch", "DEFAULT_BRANCH": "main"}, True),
+            ({"GITHUB_EVENT_NAME": "workflow_dispatch"}, False),
+            ({"GITHUB_EVENT_NAME": "workflow_dispatch", "DEFAULT_BRANCH": ""}, False),
+            ({"GITHUB_EVENT_NAME": "workflow_dispatch", "DEFAULT_BRANCH": "other"}, False),
+            ({"GITHUB_EVENT_NAME": "workflow_dispatch", "DEFAULT_BRANCH": "Main"}, False),
+            ({"GITHUB_EVENT_NAME": "push"}, False),
+            ({"GITHUB_REF": "refs/heads/Main"}, False),
+            ({"GITHUB_REF": "refs/heads/topic"}, False),
+            ({"GITHUB_REF": "refs/tags/main"}, False),
+            ({"GITHUB_REPOSITORY": "florianhorner/Engineering-Standards"}, False),
+            ({"GITHUB_WORKFLOW_SHA": "b" * 40}, False),
+            ({"GITHUB_WORKFLOW_SHA": "", "GITHUB_SHA": ""}, False),
+        ):
+            with self.subTest(changes=changes):
+                result = subprocess.run(["bash", "-e", "-c", guard], env={**expected, **changes})
+                self.assertEqual(result.returncode == 0, accepted)
 
     def test_validator_source_is_exact_workflow_identity(self) -> None:
         self.assertIn("repository: ${{ job.workflow_repository }}", self.workflow)
